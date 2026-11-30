@@ -1,8 +1,0 @@
-numpy
-pandas
-scipy
-opencv-python
-matplotlib
-rasterio
-torch
-ultralytics
