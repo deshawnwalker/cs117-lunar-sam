@@ -2,8 +2,9 @@
   "name": "Apollo 16 (highlands)",
   "role": "test",
   "lroc_site_id": "NAC_PHO_E090S0155",
-  "center_lat": -8.973,
-  "center_lon": 15.5,
+  "center_lat": -8.97276,
+  "center_lon": 15.50027,
   "crop_px": 1000,
-  "res_m": 1.0
+  "res_m": 1.0,
+  "crop_note": "chosen by find_common_crop.py (largest square shared by all frames)"
 }
