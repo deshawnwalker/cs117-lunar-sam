@@ -1,0 +1,12 @@
+{
+  "weights": "sam2.1_b.pt",
+  "points_stride": 16,
+  "conf_thres": 0.7,
+  "stability_thres": 0.8,
+  "tiles": 2,
+  "overlap": 128,
+  "dedup_iou": 0.7,
+  "min_area": 113.09733552923255,
+  "max_area": 54739.11039614856,
+  "max_aspect": 2.0
+}
