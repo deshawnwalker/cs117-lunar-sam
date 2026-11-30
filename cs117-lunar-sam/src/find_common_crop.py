@@ -22,8 +22,9 @@ Steps
   2. Map each frame's valid (non-empty) pixels onto one coarse grid.
   3. For every combination of options (one per angle), intersect the valid areas and find the
      largest square inside the intersection.
-  4. Choose the combination: full-size crop possible first, then lowest worst-case emission angle,
-     then largest square, then closest to the site center.
+  4. Choose the combination: full-size crop possible first, then no very oblique frame (emission
+     > 20 deg), then closest match to the Apollo 11 angles, then largest square, then closest to center.
+     If nothing overlaps, print the shared area between every pair of options and stop.
   5. Verify the crop at full resolution (shrinking it if an edge pixel is empty), then crop,
      normalize and save exactly as prepare_frames.py does for Apollo 11.
 """
@@ -43,7 +44,7 @@ from rasterio.transform import from_origin
 from rasterio.vrt import WarpedVRT
 from rasterio.warp import transform as warp_transform
 from rasterio.warp import transform_bounds
-from scipy.ndimage import binary_erosion
+from scipy.ndimage import binary_erosion, distance_transform_cdt
 
 from common import ROOT, crop_path, site_dirs
 from prepare_frames import MOON_LONLAT, find_img_url
@@ -78,16 +79,12 @@ def read_option(option, srcs, ref_crs, transform, w, h, resampling):
     return img, bad
 
 
-def square_sizes(mask):
-    """dp[i, j] = side (cells) of the largest all-True square whose bottom-right corner is cell (i, j)."""
-    h, w = mask.shape
-    dp = np.zeros((h + 1, w + 1), np.int32)
-    for i in range(h):
-        row, prev, cur = mask[i], dp[i], dp[i + 1]
-        for j in range(w):
-            if row[j]:
-                cur[j + 1] = 1 + min(prev[j + 1], cur[j], prev[j])
-    return dp[1:, 1:]
+def square_sides(mask):
+    """side[i, j] = side (cells) of the largest all-True square centered on cell (i, j).
+    Chessboard distance to the nearest empty cell d gives a centered square of side 2d - 1."""
+    padded = np.pad(mask, 1)                       # treat the grid edge as empty
+    d = distance_transform_cdt(padded, metric="chessboard")[1:-1, 1:-1]
+    return np.where(mask, 2 * d - 1, 0)
 
 
 def main():
@@ -140,31 +137,52 @@ def main():
     angles = sorted(cands.target_angle.unique())
     groups = [cands[cands.target_angle == a].to_dict("records") for a in angles]
     full_cells = int(np.ceil(max_px * res / GRID_M))
+    match = {}                                     # Apollo 11 angles to match, if available
+    ref_frames = ROOT / "data" / cfg.get("match_site", "apollo11") / "frames.csv"
+    if ref_frames.exists():
+        match = pd.read_csv(ref_frames).set_index("target_angle").incidence.to_dict()
+    gi, gj = np.mgrid[0:gh, 0:gw]
+    gx, gy = minx + (gj + 0.5) * GRID_M, maxy - (gi + 0.5) * GRID_M
+    dist_grid = np.hypot(gx - cx[0], gy - cy[0])
+    n_combos = int(np.prod([len(g) for g in groups]))
+    print(f"\nSearching {n_combos} combinations")
     results = []
-    for combo in itertools.product(*groups):
-        inter = np.logical_and.reduce([masks[c["option"]] for c in combo])
-        dp = square_sizes(inter)
-        side = int(dp.max())
-        if side == 0:
+    for k, combo in enumerate(itertools.product(*groups), 1):
+        pids = [p for c in combo for p in c["option"].split("+")]
+        if len(pids) != len(set(pids)):            # same frame used for two angles
             continue
-        use = min(side, full_cells)
-        # Among all squares of the usable size, take the one closest to the site center
-        corners = np.argwhere(dp >= use)
-        centers = [(minx + (j - use / 2 + 1) * GRID_M, maxy - (i - use / 2 + 1) * GRID_M)
-                   for i, j in corners]
-        dist = [np.hypot(x - cx[0], y - cy[0]) for x, y in centers]
-        k = int(np.argmin(dist))
-        results.append({"combo": combo, "side_m": side * GRID_M, "full": side >= full_cells,
-                        "max_emission": max(c["emission"] for c in combo),
-                        "center": centers[k], "dist_km": dist[k] / 1000})
-    assert results, "No combination shares any common area - pick frames with overlapping footprints"
+        inter = np.logical_and.reduce([masks[c["option"]] for c in combo])
+        if inter.any():
+            side = square_sides(inter)
+            best_side = int(side.max())
+            use = min(best_side, full_cells)
+            ok = side >= use                       # every center where the usable square fits
+            idx = np.argmin(np.where(ok, dist_grid, np.inf))
+            i, j = np.unravel_index(idx, ok.shape)
+            mismatch = sum(abs(c["incidence"] - match[a]) for a, c in zip(angles, combo) if a in match)
+            results.append({"combo": combo, "side_m": best_side * GRID_M, "full": best_side >= full_cells,
+                            "max_emission": max(c["emission"] for c in combo),
+                            "mismatch": mismatch, "center": (gx[i, j], gy[i, j]),
+                            "dist_km": dist_grid[i, j] / 1000})
+        if k % 2000 == 0:
+            print(f"  {k}/{n_combos} checked, {len(results)} with shared area")
+    if not results:
+        print("\nNo combination overlaps. Shared area between options of different angles (km^2):")
+        opts = list(masks)
+        for a, b in itertools.combinations(opts, 2):
+            ov = np.logical_and(masks[a], masks[b]).sum() * GRID_M ** 2 / 1e6
+            print(f"  {a:26s} {b:26s} {ov:7.2f}")
+        raise SystemExit("Add frames that overlap the others to candidates.csv and rerun")
 
-    results.sort(key=lambda r: (not r["full"], r["max_emission"], -r["side_m"], r["dist_km"]))
+    # Rank: full-size crop first, then no very oblique frame (emission > 20 deg), then closest
+    # match to the Apollo 11 angles, then the biggest square, then closest to the site center
+    results.sort(key=lambda r: (not r["full"], r["max_emission"] > 20, round(r["mismatch"]),
+                                -r["side_m"], r["dist_km"]))
     print("\nTop combinations:")
     for r in results[:8]:
         opts = " | ".join(c["option"] for c in r["combo"])
-        print(f"  square {r['side_m']:>5.0f} m  max emission {r['max_emission']:5.2f} deg  "
-              f"{r['dist_km']:.2f} km from center  {opts}")
+        print(f"  square {r['side_m']:>5.0f} m  angle mismatch {r['mismatch']:5.1f} deg  "
+              f"max emission {r['max_emission']:5.2f} deg  {opts}")
     best = results[0]
 
     # 4. Full-resolution check: shrink the crop until every frame covers it completely
