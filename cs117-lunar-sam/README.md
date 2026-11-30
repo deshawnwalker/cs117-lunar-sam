@@ -14,8 +14,10 @@ how does it compare to a Hough circle baseline, and is the pattern the same on m
 | Site | Terrain | Role | LROC photometric site |
 |---|---|---|---|
 | Apollo 11 | Mare | Tuning (validation) | NAC_PHO_E010N0230 |
-| Apollo 17 | Mare valley near mountains | Check (validation) | NAC_PHO_E199N0308 |
 | Apollo 16 | Highlands | Held-out test (run once, settings frozen) | NAC_PHO_E090S0155 |
+
+Scope was reduced from three sites to two for time; Apollo 16 was kept over Apollo 17 because highlands vs.
+mare gives the strongest terrain contrast for the research question.
 
 Nothing is trained: SAM uses its released weights, and Hough has no learned weights. "Validation" means
 hyperparameters were chosen on that site.
@@ -44,7 +46,7 @@ Produced by `python src/hough_baseline.py --site apollo11` → `results/apollo11
 ## Status
 
 Done: Apollo 11 frames, labels, and Hough baseline. Next: SAM 2.1 evaluation on Apollo 11
-(same frames, labels, and scoring code in `src/common.py`), then Apollo 17 and Apollo 16.
+(same frames, labels, and scoring code in `src/common.py`), then Apollo 16 (frames selected with `find_common_crop.py`).
 
 ## Repository layout
 
@@ -53,7 +55,11 @@ src/
   common.py            shared settings + scoring (every method will be graded by this code)
   prepare_frames.py    download LROC frames, cut aligned crops
   convert_labels.py    makesense box export -> crater circles, overlay check
+  find_common_crop.py  for sites whose frames have different footprints (Apollo 16): picks frames so all
+                       six share the largest crop, then cuts aligned crops
   hough_baseline.py    Hough baseline (tunes on a site, or runs with frozen params)
+  sam_eval.py          SAM 2.1 automatic mode, presets "default" and "tuned"
+  compare_sites.py     main result: SAM vs Hough across sites and sun angles
 data/<site>/
   site.json            LROC site ID, crop center, crop size
   frames.csv           target angle, LROC product ID, exact incidence angle
@@ -77,6 +83,17 @@ notebooks/             Colab notebook used to run the pipeline
 
 !python src/convert_labels.py --site apollo11                 # after labeling in makesense.ai
 !python src/hough_baseline.py --site apollo11                 # tunes + scores (~10-30 min)
+!python src/sam_eval.py --site apollo11 --preset default      # needs a T4 GPU
+!python src/sam_eval.py --site apollo11 --preset tuned
+
+# Apollo 16 (held-out): same steps, frozen settings from Apollo 11
+!python src/find_common_crop.py --site apollo16               # instead of prepare_frames.py
+!python src/convert_labels.py --site apollo16
+!python src/hough_baseline.py --site apollo16 --params results/apollo11/hough_params_frozen.json
+!python src/sam_eval.py --site apollo16 --preset tuned
+
+# Main result
+!python src/compare_sites.py --sites apollo11 apollo16 --sam-preset tuned
 
 # Check and test sites reuse Apollo 11's frozen Hough parameters (no re-tuning):
 !python src/hough_baseline.py --site apollo16 --params results/apollo11/hough_params_frozen.json
